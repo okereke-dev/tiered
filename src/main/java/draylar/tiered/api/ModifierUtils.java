@@ -6,13 +6,12 @@ import net.levelz.access.LevelManagerAccess;
 import net.levelz.level.LevelManager;
 import net.levelz.level.Skill;
 import net.libz.util.SortList;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.entity.player.PlayerInventory;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.Identifier;
-
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -31,14 +30,14 @@ public class ModifierUtils {
      * @return id of random attribute for item in {@link Identifier} form, or null if there are no valid options
      */
     @Nullable
-    public static Identifier getRandomAttributeIDFor(@Nullable PlayerEntity playerEntity, Item item, boolean reforge) {
+    public static Identifier getRandomAttributeIDFor(@Nullable Player playerEntity, Item item, boolean reforge) {
         List<Identifier> potentialAttributes = new ArrayList<>();
         List<Integer> attributeWeights = new ArrayList<>();
         // collect all valid attributes for the given item and their weights
 
         Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().forEach((id, attribute) -> {
-            if (attribute.isValid(Registries.ITEM.getId(item)) && (attribute.getWeight() > 0 || reforge)) {
-                potentialAttributes.add(Identifier.of(attribute.getID()));
+            if (attribute.isValid(BuiltInRegistries.ITEM.getKey(item)) && (attribute.getWeight() > 0 || reforge)) {
+                potentialAttributes.add(Identifier.parse(attribute.getID()));
                 attributeWeights.add(reforge ? attribute.getWeight() + 1 : attribute.getWeight());
             }
         });
@@ -102,8 +101,8 @@ public class ModifierUtils {
             return null;
     }
 
-    public static void setItemStackAttribute(@Nullable PlayerEntity playerEntity, ItemStack stack, boolean reforge) {
-        if (stack.get(Tiered.TIER) == null && !stack.isIn(TieredItemTags.MODIFIER_RESTRICTED)) {
+    public static void setItemStackAttribute(@Nullable Player playerEntity, ItemStack stack, boolean reforge) {
+        if (stack.get(Tiered.TIER) == null && !stack.is(TieredItemTags.MODIFIER_RESTRICTED)) {
             // attempt to get a random tier
             Identifier potentialAttributeID = ModifierUtils.getRandomAttributeIDFor(playerEntity, stack.getItem(), reforge);
             // found an ID
@@ -112,11 +111,11 @@ public class ModifierUtils {
                 // add durability nbt
                 float durableFactor = -1f;
                 int operation = 0;
-                List<AttributeTemplate> attributeList = Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().get(Identifier.of(potentialAttributeID.toString())).getAttributes();
+                List<AttributeTemplate> attributeList = Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().get(Identifier.parse(potentialAttributeID.toString())).getAttributes();
                 for (AttributeTemplate attributeTemplate : attributeList) {
                     if (attributeTemplate.getAttributeTypeID().equals("tiered:generic.durable")) {
-                        durableFactor = (float) Math.round(attributeTemplate.getEntityAttributeModifier().value() * 100.0f) / 100.0f;
-                        operation = attributeTemplate.getEntityAttributeModifier().operation().getId();
+                        durableFactor = (float) Math.round(attributeTemplate.getEntityAttributeModifier().amount() * 100.0f) / 100.0f;
+                        operation = attributeTemplate.getEntityAttributeModifier().operation().id();
                         break;
                     }
                 }
@@ -134,27 +133,27 @@ public class ModifierUtils {
     @Nullable
     public static Identifier getAttributeId(ItemStack itemStack) {
         if (itemStack.get(Tiered.TIER) != null) {
-            return Identifier.of(itemStack.get(Tiered.TIER).tier());
+            return Identifier.parse(itemStack.get(Tiered.TIER).tier());
         }
         return null;
     }
 
-    public static void updateItemStackComponent(PlayerInventory playerInventory) {
-        for (int u = 0; u < playerInventory.size(); u++) {
-            ItemStack itemStack = playerInventory.getStack(u);
+    public static void updateItemStackComponent(Inventory playerInventory) {
+        for (int u = 0; u < playerInventory.getContainerSize(); u++) {
+            ItemStack itemStack = playerInventory.getItem(u);
             if (!itemStack.isEmpty() && itemStack.get(Tiered.TIER) != null) {
 
                 // Check if attribute exists
                 List<String> attributeIds = new ArrayList<>();
                 Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().forEach((id, attribute) -> {
-                    if (attribute.isValid(Registries.ITEM.getId(itemStack.getItem()))) {
+                    if (attribute.isValid(BuiltInRegistries.ITEM.getKey(itemStack.getItem()))) {
                         attributeIds.add(attribute.getID());
                     }
                 });
                 Identifier attributeID = null;
                 for (int i = 0; i < attributeIds.size(); i++) {
                     if (itemStack.get(Tiered.TIER).tier().contains(attributeIds.get(i))) {
-                        attributeID = Identifier.of(attributeIds.get(i));
+                        attributeID = Identifier.parse(attributeIds.get(i));
                         break;
                     } else if (i == attributeIds.size() - 1) {
                         ModifierUtils.removeItemStackAttribute(itemStack);
@@ -167,17 +166,17 @@ public class ModifierUtils {
                     // update durability nbt
                     float durableFactor = -1f;
                     int operation = 0;
-                    List<AttributeTemplate> attributeList = Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().get(Identifier.of(attributeID.toString())).getAttributes();
+                    List<AttributeTemplate> attributeList = Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().get(Identifier.parse(attributeID.toString())).getAttributes();
                     for (int i = 0; i < attributeList.size(); i++) {
                         if (attributeList.get(i).getAttributeTypeID().equals("tiered:generic.durable")) {
-                            durableFactor = (float) Math.round(attributeList.get(i).getEntityAttributeModifier().value() * 100.0f) / 100.0f;
-                            operation = attributeList.get(i).getEntityAttributeModifier().operation().getId();
+                            durableFactor = (float) Math.round(attributeList.get(i).getEntityAttributeModifier().amount() * 100.0f) / 100.0f;
+                            operation = attributeList.get(i).getEntityAttributeModifier().operation().id();
                             break;
                         }
                     }
 
                     itemStack.set(Tiered.TIER, new TierComponent(attributeID.toString(), durableFactor, operation));
-                    playerInventory.setStack(u, itemStack);
+                    playerInventory.setItem(u, itemStack);
                 }
             }
         }

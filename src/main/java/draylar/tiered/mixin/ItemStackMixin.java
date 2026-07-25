@@ -4,13 +4,6 @@ import draylar.tiered.Tiered;
 import draylar.tiered.api.AttributeTemplate;
 import draylar.tiered.api.ModifierUtils;
 import draylar.tiered.api.PotentialAttribute;
-import net.minecraft.component.type.AttributeModifierSlot;
-import net.minecraft.entity.EquipmentSlot;
-import net.minecraft.entity.attribute.EntityAttribute;
-import net.minecraft.entity.attribute.EntityAttributeModifier;
-import net.minecraft.item.ItemStack;
-import net.minecraft.registry.entry.RegistryEntry;
-import net.minecraft.util.Identifier;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -23,6 +16,15 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiConsumer;
+import net.minecraft.core.Holder;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.EquipmentSlotGroup;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+import org.apache.commons.lang3.function.TriConsumer;
 
 @Mixin(ItemStack.class)
 public abstract class ItemStackMixin {
@@ -39,18 +41,30 @@ public abstract class ItemStackMixin {
         }
     }
 
-    // Used for tooltip
-    @Inject(method = "Lnet/minecraft/item/ItemStack;applyAttributeModifier(Lnet/minecraft/component/type/AttributeModifierSlot;Ljava/util/function/BiConsumer;)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/enchantment/EnchantmentHelper;applyAttributeModifiers(Lnet/minecraft/item/ItemStack;Lnet/minecraft/component/type/AttributeModifierSlot;Ljava/util/function/BiConsumer;)V"))
-    private void applyAttributeModifierMixin(AttributeModifierSlot slot, BiConsumer<RegistryEntry<EntityAttribute>, EntityAttributeModifier> attributeModifierConsumer, CallbackInfo info) {
-        applyAttributeModifier(null, slot, attributeModifierConsumer);
+    // 1.21.1 -> 26.2: ItemStack no longer has applyAttributeModifier(EquipmentSlotGroup, BiConsumer)
+    // / applyAttributeModifiers(EquipmentSlot, BiConsumer) wrapper methods that delegate to
+    // EnchantmentHelper.applyAttributeModifiers(...). That logic was folded directly into two
+    // overloads of ItemStack.forEachModifier(...), each of which (per javap -c) ends with a call to
+    // the correspondingly-renamed EnchantmentHelper.forEachModifier(...) as its last statement -
+    // so @At("TAIL") is used instead of trying to match that specific INVOKE, which is both
+    // simpler and more robust.
+    //
+    // Used for tooltip. Note the EquipmentSlotGroup overload's consumer type changed from
+    // BiConsumer<Holder<Attribute>, AttributeModifier> to
+    // TriConsumer<Holder<Attribute>, AttributeModifier, ItemAttributeModifiers.Display> - the
+    // extra Display argument is adapted away here since our own applyAttributeModifier(...) helper
+    // below only needs the attribute/modifier pair.
+    @Inject(method = "forEachModifier(Lnet/minecraft/world/entity/EquipmentSlotGroup;Lorg/apache/commons/lang3/function/TriConsumer;)V", at = @At("TAIL"))
+    private void applyAttributeModifierMixin(EquipmentSlotGroup slot, TriConsumer<Holder<Attribute>, AttributeModifier, ItemAttributeModifiers.Display> attributeModifierConsumer, CallbackInfo info) {
+        applyAttributeModifier(null, slot, (attribute, modifier) -> attributeModifierConsumer.accept(attribute, modifier, ItemAttributeModifiers.Display.attributeModifiers()));
     }
 
-    @Inject(method = "Lnet/minecraft/item/ItemStack;applyAttributeModifiers(Lnet/minecraft/entity/EquipmentSlot;Ljava/util/function/BiConsumer;)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/enchantment/EnchantmentHelper;applyAttributeModifiers(Lnet/minecraft/item/ItemStack;Lnet/minecraft/entity/EquipmentSlot;Ljava/util/function/BiConsumer;)V"))
-    private void applyAttributeModifiersMixin(EquipmentSlot slot, BiConsumer<RegistryEntry<EntityAttribute>, EntityAttributeModifier> attributeModifierConsumer, CallbackInfo info) {
+    @Inject(method = "forEachModifier(Lnet/minecraft/world/entity/EquipmentSlot;Ljava/util/function/BiConsumer;)V", at = @At("TAIL"))
+    private void applyAttributeModifiersMixin(EquipmentSlot slot, BiConsumer<Holder<Attribute>, AttributeModifier> attributeModifierConsumer, CallbackInfo info) {
         applyAttributeModifier(slot, null, attributeModifierConsumer);
     }
 
-    private void applyAttributeModifier(@Nullable EquipmentSlot equipmentSlot, @Nullable AttributeModifierSlot attributeModifierSlot, BiConsumer<RegistryEntry<EntityAttribute>, EntityAttributeModifier> attributeModifierConsumer) {
+    private void applyAttributeModifier(@Nullable EquipmentSlot equipmentSlot, @Nullable EquipmentSlotGroup attributeModifierSlot, BiConsumer<Holder<Attribute>, AttributeModifier> attributeModifierConsumer) {
         ItemStack itemStack = (ItemStack) (Object) this;
         if (itemStack.get(Tiered.TIER) != null) {
             Identifier tier = ModifierUtils.getAttributeId(itemStack);
@@ -64,7 +78,7 @@ public abstract class ItemStackMixin {
                         if (equipmentSlot != null && requiredEquipmentSlots.contains(equipmentSlot)) {
                             template.applyModifiers(equipmentSlot, attributeModifierConsumer);
                         } else if (attributeModifierSlot != null) {
-                            Optional<EquipmentSlot> optional = Arrays.stream(template.getRequiredEquipmentSlots()).filter(attributeModifierSlot::matches).findFirst();
+                            Optional<EquipmentSlot> optional = Arrays.stream(template.getRequiredEquipmentSlots()).filter(attributeModifierSlot::test).findFirst();
                             if (optional.isPresent() && Tiered.isPreferredEquipmentSlot(itemStack, optional.get())) {
                                 template.applyModifiers(optional.get(), attributeModifierConsumer);
                             }
@@ -76,8 +90,8 @@ public abstract class ItemStackMixin {
                         // optional equipment slots are valid ONLY IF the equipment slot is valid for the thing
                         if (equipmentSlot != null && optionalEquipmentSlots.contains(equipmentSlot) && Tiered.isPreferredEquipmentSlot(itemStack, equipmentSlot)) {
                             template.applyModifiers(equipmentSlot, attributeModifierConsumer);
-                        } else if (attributeModifierSlot != null && attributeModifierSlot != AttributeModifierSlot.ANY && attributeModifierSlot != AttributeModifierSlot.HAND) {
-                            Optional<EquipmentSlot> optional = Arrays.stream(template.getOptionalEquipmentSlots()).filter(attributeModifierSlot::matches).findFirst();
+                        } else if (attributeModifierSlot != null && attributeModifierSlot != EquipmentSlotGroup.ANY && attributeModifierSlot != EquipmentSlotGroup.HAND) {
+                            Optional<EquipmentSlot> optional = Arrays.stream(template.getOptionalEquipmentSlots()).filter(attributeModifierSlot::test).findFirst();
                             if (optional.isPresent() && Tiered.isPreferredEquipmentSlot(itemStack, optional.get())) {
                                 template.applyModifiers(optional.get(), attributeModifierConsumer);
                             }

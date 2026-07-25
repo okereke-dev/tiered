@@ -2,9 +2,8 @@ package draylar.tiered.api;
 
 import java.util.ArrayList;
 import java.util.List;
-
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.Identifier;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.ItemStack;
 
 public class BorderTemplate {
 
@@ -20,7 +19,7 @@ public class BorderTemplate {
     public BorderTemplate(int index, String texture, int startGradient, int endGradient, int backgroundGradient, List<String> decider) {
         this.index = index;
         this.texture = texture;
-        this.identifier = Identifier.of("tiered", "textures/gui/" + this.texture + ".png");
+        this.identifier = Identifier.fromNamespaceAndPath("tiered", "textures/gui/" + this.texture + ".png");
         this.startGradient = startGradient;
         this.endGradient = endGradient;
         this.backgroundGradient = backgroundGradient;

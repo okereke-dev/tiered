@@ -17,9 +17,9 @@ import draylar.tiered.reforge.ReforgeScreen;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.minecraft.item.Item;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.Identifier;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
 
 @Environment(EnvType.CLIENT)
 public class TieredClientPacket {
@@ -29,7 +29,9 @@ public class TieredClientPacket {
         ClientPlayNetworking.registerGlobalReceiver(ReforgeReadyPacket.PACKET_ID, (payload, context) -> {
             boolean disableButton = payload.disableButton();
             context.client().execute(() -> {
-                if (context.client().currentScreen instanceof ReforgeScreen reforgeScreen) {
+                // Minecraft.screen field -> Minecraft.gui.screen() (the current
+                // screen is now tracked on the Gui instance, not Minecraft itself).
+                if (context.client().gui.screen() instanceof ReforgeScreen reforgeScreen) {
                     reforgeScreen.reforgeButton.setDisabled(disableButton);
                 }
             });
@@ -53,7 +55,7 @@ public class TieredClientPacket {
                     List<Item> items = new ArrayList<Item>();
 
                     for (int u = count; u < (count + listSize.get(i)); u++) {
-                        items.add(Registries.ITEM.get(itemIds.get(u)));
+                        items.add(BuiltInRegistries.ITEM.byId(itemIds.get(u)));
                     }
                     count += listSize.get(i);
                     Tiered.REFORGE_DATA_LOADER.putReforgeBaseItems(identifiers.get(i), items);
@@ -67,7 +69,7 @@ public class TieredClientPacket {
 
             // for each id/attribute pair, load it
             for (int i = 0; i < payload.attributeIds().size(); i++) {
-                Identifier id = Identifier.of(payload.attributeIds().get(i));
+                Identifier id = Identifier.parse(payload.attributeIds().get(i));
                 PotentialAttribute pa = AttributeDataLoader.GSON.fromJson(payload.attributeJsons().get(i), PotentialAttribute.class);
                 Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().put(id, pa);
             }

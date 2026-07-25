@@ -12,20 +12,20 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.component.ComponentType;
-import net.minecraft.entity.EquipmentSlot;
-import net.minecraft.item.Equipment;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.RangedWeaponItem;
-import net.minecraft.item.ShieldItem;
-import net.minecraft.registry.Registries;
-import net.minecraft.registry.Registry;
-import net.minecraft.resource.ResourceType;
-import net.minecraft.resource.featuretoggle.FeatureFlags;
-import net.minecraft.screen.ScreenHandlerContext;
-import net.minecraft.screen.ScreenHandlerType;
-import net.minecraft.util.Identifier;
-
+import net.minecraft.core.Registry;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.flag.FeatureFlags;
+import net.minecraft.world.inventory.ContainerLevelAccess;
+import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.equipment.Equippable;
+import net.minecraft.world.item.ProjectileWeaponItem;
+import net.minecraft.world.item.ShieldItem;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -46,9 +46,9 @@ public class Tiered implements ModInitializer {
      */
     public static final ReforgeDataLoader REFORGE_DATA_LOADER = new ReforgeDataLoader();
 
-    public static ScreenHandlerType<ReforgeScreenHandler> REFORGE_SCREEN_HANDLER_TYPE;
+    public static MenuType<ReforgeScreenHandler> REFORGE_SCREEN_HANDLER_TYPE;
 
-    public static final ComponentType<TierComponent> TIER = registerComponent("tiered:tier", builder -> builder.codec(TierComponent.CODEC).packetCodec(TierComponent.PACKET_CODEC));
+    public static final DataComponentType<TierComponent> TIER = registerComponent("tiered:tier", builder -> builder.persistent(TierComponent.CODEC).networkSynchronized(TierComponent.PACKET_CODEC));
 
     public static final Logger LOGGER = LogManager.getLogger();
 
@@ -58,11 +58,11 @@ public class Tiered implements ModInitializer {
         TieredItemTags.init();
         CustomEntityAttributes.init();
         CommandInit.init();
-        ResourceManagerHelper.get(ResourceType.SERVER_DATA).registerReloadListener(Tiered.ATTRIBUTE_DATA_LOADER);
-        ResourceManagerHelper.get(ResourceType.SERVER_DATA).registerReloadListener(Tiered.REFORGE_DATA_LOADER);
+        ResourceManagerHelper.get(PackType.SERVER_DATA).registerReloadListener(Tiered.ATTRIBUTE_DATA_LOADER);
+        ResourceManagerHelper.get(PackType.SERVER_DATA).registerReloadListener(Tiered.REFORGE_DATA_LOADER);
 
-        REFORGE_SCREEN_HANDLER_TYPE = Registry.register(Registries.SCREEN_HANDLER, "tiered:reforge",
-                new ScreenHandlerType<>((syncId, inventory) -> new ReforgeScreenHandler(syncId, inventory, ScreenHandlerContext.EMPTY), FeatureFlags.VANILLA_FEATURES));
+        REFORGE_SCREEN_HANDLER_TYPE = Registry.register(BuiltInRegistries.MENU, "tiered:reforge",
+                new MenuType<>((syncId, inventory) -> new ReforgeScreenHandler(syncId, inventory, ContainerLevelAccess.NULL), FeatureFlags.VANILLA_SET));
 
         TieredServerPacket.init();
 
@@ -74,8 +74,8 @@ public class Tiered implements ModInitializer {
 
         ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, serverResourceManager, success) -> {
             if (success) {
-                for (int i = 0; i < server.getPlayerManager().getPlayerList().size(); i++) {
-                    ModifierUtils.updateItemStackComponent(server.getPlayerManager().getPlayerList().get(i).getInventory());
+                for (int i = 0; i < server.getPlayerList().getPlayers().size(); i++) {
+                    ModifierUtils.updateItemStackComponent(server.getPlayerList().getPlayers().get(i).getInventory());
                 }
                 LOGGER.info("Finished reload on {}", Thread.currentThread());
             } else {
@@ -88,8 +88,8 @@ public class Tiered implements ModInitializer {
 
     }
 
-    private static <T> ComponentType<T> registerComponent(String id, UnaryOperator<ComponentType.Builder<T>> builderOperator) {
-        return Registry.register(Registries.DATA_COMPONENT_TYPE, id, builderOperator.apply(ComponentType.builder()).build());
+    private static <T> DataComponentType<T> registerComponent(String id, UnaryOperator<DataComponentType.Builder<T>> builderOperator) {
+        return Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, id, builderOperator.apply(DataComponentType.builder()).build());
     }
 
     /**
@@ -99,14 +99,15 @@ public class Tiered implements ModInitializer {
      * @return Identifier created with a namespace of this mod's modid ("tiered") and provided path
      */
     public static Identifier id(String path) {
-        return Identifier.of("tiered", path);
+        return Identifier.fromNamespaceAndPath("tiered", path);
     }
 
     public static boolean isPreferredEquipmentSlot(ItemStack stack, EquipmentSlot slot) {
-        if (stack.getItem() instanceof Equipment equipment) {
-            return equipment.getSlotType().equals(slot);
+        Equippable equippable = stack.get(DataComponents.EQUIPPABLE);
+        if (equippable != null) {
+            return equippable.slot().equals(slot);
         }
-        if (stack.getItem() instanceof ShieldItem || stack.getItem() instanceof RangedWeaponItem || stack.isIn(TieredItemTags.MAIN_OFFHAND_ITEM)) {
+        if (stack.getItem() instanceof ShieldItem || stack.getItem() instanceof ProjectileWeaponItem || stack.is(TieredItemTags.MAIN_OFFHAND_ITEM)) {
             return slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
         }
         return slot == EquipmentSlot.MAINHAND;

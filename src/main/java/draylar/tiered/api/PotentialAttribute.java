@@ -1,9 +1,8 @@
 package draylar.tiered.api;
 
-import net.minecraft.text.Style;
-import net.minecraft.util.Identifier;
-
 import java.util.List;
+import net.minecraft.network.chat.Style;
+import net.minecraft.resources.Identifier;
 
 public class PotentialAttribute {
 

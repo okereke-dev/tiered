@@ -1,10 +1,11 @@
 package draylar.tiered.gson;
 
 import com.google.gson.*;
-import net.minecraft.text.Style;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Type;
+import net.minecraft.network.chat.FontDescription;
+import net.minecraft.network.chat.Style;
 
 public class StyleSerializer implements JsonSerializer<Style> {
 
@@ -31,13 +32,16 @@ public class StyleSerializer implements JsonSerializer<Style> {
             jsonObject.addProperty("obfuscated", style.isObfuscated());
         }
         if (style.getColor() != null) {
-            jsonObject.addProperty("color", style.getColor().getName());
+            jsonObject.addProperty("color", style.getColor().serialize());
         }
         if (style.getInsertion() != null) {
             jsonObject.add("insertion", jsonSerializationContext.serialize(style.getInsertion()));
         }
-        if (style.getFont() != null) {
-            jsonObject.addProperty("font", style.getFont().toString());
+        // Style.getFont() now returns FontDescription, not a plain Identifier -
+        // .toString() on it would serialize a garbled Record representation
+        // instead of the clean resource-location string this JSON format expects.
+        if (style.getFont() instanceof FontDescription.Resource resource) {
+            jsonObject.addProperty("font", resource.id().toString());
         }
         return jsonObject;
     }

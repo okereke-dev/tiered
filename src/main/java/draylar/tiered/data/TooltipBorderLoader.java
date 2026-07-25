@@ -16,8 +16,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;
-import net.minecraft.resource.ResourceManager;
-import net.minecraft.util.Identifier;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
 
 public class TooltipBorderLoader implements SimpleSynchronousResourceReloadListener {
 
@@ -25,15 +25,15 @@ public class TooltipBorderLoader implements SimpleSynchronousResourceReloadListe
 
     @Override
     public Identifier getFabricId() {
-        return Identifier.of("tiered", "tooltip_loader");
+        return Identifier.fromNamespaceAndPath("tiered", "tooltip_loader");
     }
 
     @Override
-    public void reload(ResourceManager resourceManager) {
+    public void onResourceManagerReload(ResourceManager resourceManager) {
 
-        resourceManager.findResources("tooltips", id -> id.getPath().endsWith(".json")).forEach((id, resourceRef) -> {
+        resourceManager.listResources("tooltips", id -> id.getPath().endsWith(".json")).forEach((id, resourceRef) -> {
             try {
-                InputStream stream = resourceRef.getInputStream();
+                InputStream stream = resourceRef.open();
                 JsonObject data = JsonParser.parseReader(new InputStreamReader(stream)).getAsJsonObject();
 
                 for (int u = 0; u < data.getAsJsonArray("tooltips").size(); u++) {

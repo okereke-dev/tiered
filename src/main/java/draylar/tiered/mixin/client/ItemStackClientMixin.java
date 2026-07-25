@@ -2,70 +2,82 @@ package draylar.tiered.mixin.client;
 
 import draylar.tiered.Tiered;
 import draylar.tiered.api.PotentialAttribute;
+import draylar.tiered.client.TieredAttributeTooltipContext;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
-import net.minecraft.component.type.AttributeModifierSlot;
-import net.minecraft.component.type.AttributeModifiersComponent;
-import net.minecraft.entity.attribute.EntityAttribute;
-import net.minecraft.entity.attribute.EntityAttributeModifier;
-import net.minecraft.entity.attribute.EntityAttributes;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.item.ItemStack;
-import net.minecraft.registry.entry.RegistryEntry;
-import net.minecraft.screen.ScreenTexts;
-import net.minecraft.text.MutableText;
-import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
-import net.minecraft.util.Identifier;
+import net.minecraft.core.Holder;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EquipmentSlotGroup;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.minecraft.world.item.component.TooltipDisplay;
+import org.apache.commons.lang3.function.TriConsumer;
 import org.apache.commons.lang3.mutable.MutableBoolean;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
+// 1.21.1 -> 26.2 restructuring notes for this whole file:
+//
+// - ItemStack.appendAttributeModifiersTooltip(Consumer, Player) was renamed/reshaped into
+//   ItemStack.addAttributeTooltips(Consumer, TooltipDisplay, Player) (private, gained a
+//   TooltipDisplay parameter).
+// - ItemStack.applyAttributeModifier(EquipmentSlotGroup, BiConsumer) no longer exists; the vanilla
+//   per-slot-group loop now calls ItemStack.forEachModifier(EquipmentSlotGroup, TriConsumer) where
+//   the consumer additionally receives an ItemAttributeModifiers.Display argument.
+// - The per-slot-group lambda inside addAttributeTooltips used to be exposed under the synthetic
+//   intermediary name "method_57370"; fully deobfuscated it is
+//   lambda$addAttributeTooltips$0(MutableBoolean, Consumer, EquipmentSlotGroup, Player, Holder,
+//   AttributeModifier, ItemAttributeModifiers.Display) - notably now *static* (it no longer
+//   captures `this`), whereas the old lambda was an instance method. That's why this mixin can no
+//   longer stash state in @Unique instance fields for that hook: see
+//   draylar.tiered.client.TieredAttributeTooltipContext for the replacement.
+// - The old ItemStack.appendAttributeModifierTooltip(Consumer, Player, Holder, AttributeModifier)
+//   per-modifier formatting method was extracted entirely into a different class:
+//   ItemAttributeModifiers.Display.Default.apply(Consumer, Player, Holder, AttributeModifier).
+//   That hook has been moved to the new ItemAttributeModifiersDisplayMixin, mixed into that class
+//   directly, since it is no longer reachable from a mixin on ItemStack at all.
+// - ItemStack.getName() was renamed to getHoverName().
+//
+// All of the above verified via javap -p -c (and -l for locals) against the 26.2 merged-deobf jar.
 @Environment(EnvType.CLIENT)
 @Mixin(ItemStack.class)
 public abstract class ItemStackClientMixin {
 
-    @Unique
-    private boolean isTiered;
-    @Unique
-    private boolean slotInfo;
-    @Unique
-    private Map<RegistryEntry<EntityAttribute>, List<EntityAttributeModifier>> tieredMap = new HashMap<>();
-
     // Three methods to remove multiple "When Worn",...
-    @Inject(method = "appendAttributeModifiersTooltip", at = @At("HEAD"))
-    private void appendAttributeModifiersTooltipMixin(Consumer<Text> textConsumer, @Nullable PlayerEntity player, CallbackInfo info) {
+    @Inject(method = "addAttributeTooltips", at = @At("HEAD"))
+    private void appendAttributeModifiersTooltipMixin(Consumer<Component> textConsumer, TooltipDisplay tooltipDisplay, @Nullable Player player, CallbackInfo info) {
         ItemStack itemStack = (ItemStack) (Object) this;
+        TieredAttributeTooltipContext.reset();
         if (itemStack.get(Tiered.TIER) != null) {
-            this.isTiered = true;
-            this.tieredMap.clear();
+            TieredAttributeTooltipContext.setTiered(true);
+            Map<Holder<Attribute>, List<AttributeModifier>> tieredMap = TieredAttributeTooltipContext.tieredMap();
 
-            for (AttributeModifierSlot attributeModifierSlot : AttributeModifierSlot.values()) {
+            for (EquipmentSlotGroup attributeModifierSlot : EquipmentSlotGroup.values()) {
                 MutableBoolean mutableBoolean = new MutableBoolean(false);
-                this.applyAttributeModifier(attributeModifierSlot, (attribute, modifier) -> {
-                    List<EntityAttributeModifier> modifiers;
-                    if (this.tieredMap.containsKey(attribute)) {
-                        modifiers = this.tieredMap.get(attribute);
+                this.forEachModifier(attributeModifierSlot, (attribute, modifier, display) -> {
+                    List<AttributeModifier> modifiers;
+                    if (tieredMap.containsKey(attribute)) {
+                        modifiers = tieredMap.get(attribute);
                         modifiers.add(modifier);
                     } else {
                         modifiers = new ArrayList<>();
                     }
-                    if (modifier.value() > 0.0001D || modifier.value() < -0.0001D) {
-                        this.tieredMap.put(attribute, modifiers);
+                    if (modifier.amount() > 0.0001D || modifier.amount() < -0.0001D) {
+                        tieredMap.put(attribute, modifiers);
                     }
                     mutableBoolean.setValue(true);
                 });
@@ -74,140 +86,38 @@ public abstract class ItemStackClientMixin {
                 }
             }
         }
-        this.slotInfo = true;
+        TieredAttributeTooltipContext.setSlotInfo(true);
     }
 
-    @Inject(method = "appendAttributeModifiersTooltip", at = @At(value = "INVOKE", target = "Lnet/minecraft/item/ItemStack;applyAttributeModifier(Lnet/minecraft/component/type/AttributeModifierSlot;Ljava/util/function/BiConsumer;)V"), cancellable = true)
-    private void appendAttributeModifiersTooltipTwoMixin(Consumer<Text> textConsumer, @Nullable PlayerEntity player, CallbackInfo info) {
-        if (this.isTiered && !this.slotInfo) {
+    @Inject(method = "addAttributeTooltips", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;forEachModifier(Lnet/minecraft/world/entity/EquipmentSlotGroup;Lorg/apache/commons/lang3/function/TriConsumer;)V"), cancellable = true)
+    private void appendAttributeModifiersTooltipTwoMixin(Consumer<Component> textConsumer, TooltipDisplay tooltipDisplay, @Nullable Player player, CallbackInfo info) {
+        if (TieredAttributeTooltipContext.isTiered() && !TieredAttributeTooltipContext.isSlotInfo()) {
             info.cancel();
         }
     }
 
-    @Inject(method = "method_57370", at = @At(value = "INVOKE", target = "Ljava/util/function/Consumer;accept(Ljava/lang/Object;)V", ordinal = 0))
-    private void method_57370Mixin(MutableBoolean mutableBoolean, Consumer<Text> consumer, AttributeModifierSlot attributeModifierSlot, PlayerEntity playerEntity, RegistryEntry<EntityAttribute> attribute, EntityAttributeModifier modifier, CallbackInfo info) {
-        if (this.isTiered) {
-            this.slotInfo = false;
+    @Inject(method = "lambda$addAttributeTooltips$0", at = @At(value = "INVOKE", target = "Ljava/util/function/Consumer;accept(Ljava/lang/Object;)V", ordinal = 0))
+    private static void lambdaAddAttributeTooltipsMixin(MutableBoolean mutableBoolean, Consumer<Component> consumer, EquipmentSlotGroup attributeModifierSlot, Player playerEntity, Holder<Attribute> attribute, AttributeModifier modifier, ItemAttributeModifiers.Display display, CallbackInfo info) {
+        if (TieredAttributeTooltipContext.isTiered()) {
+            TieredAttributeTooltipContext.setSlotInfo(false);
         }
     }
 
-    @Inject(method = "appendAttributeModifierTooltip(Ljava/util/function/Consumer;Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/registry/entry/RegistryEntry;Lnet/minecraft/entity/attribute/EntityAttributeModifier;)V", at = @At(value = "INVOKE", target = "Ljava/util/function/Consumer;accept(Ljava/lang/Object;)V", ordinal = 0), locals = LocalCapture.CAPTURE_FAILSOFT, cancellable = true)
-    private void appendAttributeModifierTooltipMixin(Consumer<Text> textConsumer, @Nullable PlayerEntity player, RegistryEntry<EntityAttribute> attribute, EntityAttributeModifier modifier, CallbackInfo info, double d, boolean bl, double e) {
-        if (this.isTiered && this.tieredMap.containsKey(attribute)) {
-            MutableText text = ScreenTexts.space();
-            text.append(Text.translatable(
-                            "tiered.attribute.modifier.equals." + modifier.operation().getId(),
-                            AttributeModifiersComponent.DECIMAL_FORMAT.format(e))
-                    .formatted(Formatting.DARK_GREEN));
-            for (int i = 0; i < this.tieredMap.get(attribute).size(); i++) {
-                if (this.tieredMap.get(attribute).get(i).idMatches(modifier.id())) {
-                    info.cancel();
-                    return;
-                }
-                EntityAttributeModifier tieredModifier = this.tieredMap.get(attribute).get(i);
-                double tieredValue;
-                if (tieredModifier.operation() == EntityAttributeModifier.Operation.ADD_MULTIPLIED_BASE
-                        || tieredModifier.operation() == EntityAttributeModifier.Operation.ADD_MULTIPLIED_TOTAL) {
-                    tieredValue = tieredModifier.value() * 100.0;
-                } else if (attribute.matches(EntityAttributes.GENERIC_KNOCKBACK_RESISTANCE)) {
-                    tieredValue = tieredModifier.value() * 10.0;
-                } else {
-                    tieredValue = tieredModifier.value();
-                }
-                boolean addition = tieredValue > 0;
-                text.append(ScreenTexts.space());
-                text.append(Text.translatable("tiered.attribute.modifier", "(" + (addition ? "+" : "") + AttributeModifiersComponent.DECIMAL_FORMAT.format(tieredValue) + (tieredModifier.operation().getId() > 0 ? "%" : "") + ")").formatted(addition ? Formatting.DARK_GREEN : Formatting.RED));
-            }
-            text.append(ScreenTexts.space());
-            text.append(Text.translatable(attribute.value().getTranslationKey()).formatted(Formatting.DARK_GREEN));
-            textConsumer.accept(text);
-            info.cancel();
-        }
-    }
-
-    @Inject(method = "appendAttributeModifierTooltip(Ljava/util/function/Consumer;Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/registry/entry/RegistryEntry;Lnet/minecraft/entity/attribute/EntityAttributeModifier;)V", at = @At(value = "INVOKE", target = "Ljava/util/function/Consumer;accept(Ljava/lang/Object;)V", ordinal = 1), locals = LocalCapture.CAPTURE_FAILSOFT, cancellable = true)
-    private void appendAttributeModifierTooltipTwoMixin(Consumer<Text> textConsumer, @Nullable PlayerEntity player, RegistryEntry<EntityAttribute> attribute, EntityAttributeModifier modifier, CallbackInfo info, double d, boolean bl, double e) {
-        if (this.isTiered && this.tieredMap.containsKey(attribute)) {
-            MutableText text = Text.translatable(
-                            "tiered.attribute.modifier.plus." + modifier.operation().getId(),
-                            AttributeModifiersComponent.DECIMAL_FORMAT.format(e))
-                    .formatted(attribute.value().getFormatting(true));
-            for (int i = 0; i < this.tieredMap.get(attribute).size(); i++) {
-                if (this.tieredMap.get(attribute).get(i).idMatches(modifier.id())) {
-                    info.cancel();
-                    return;
-                }
-
-                EntityAttributeModifier tieredModifier = this.tieredMap.get(attribute).get(i);
-                double tieredValue;
-                if (tieredModifier.operation() == EntityAttributeModifier.Operation.ADD_MULTIPLIED_BASE
-                        || tieredModifier.operation() == EntityAttributeModifier.Operation.ADD_MULTIPLIED_TOTAL) {
-                    tieredValue = tieredModifier.value() * 100.0;
-                } else if (attribute.matches(EntityAttributes.GENERIC_KNOCKBACK_RESISTANCE)) {
-                    tieredValue = tieredModifier.value() * 10.0;
-                } else {
-                    tieredValue = tieredModifier.value();
-                }
-                boolean addition = tieredValue > 0;
-                text.append(ScreenTexts.space());
-                text.append(Text.translatable("tiered.attribute.modifier", "(" + (addition ? "+" : "") + AttributeModifiersComponent.DECIMAL_FORMAT.format(tieredValue) + (tieredModifier.operation().getId() > 0 ? "%" : "") + ")").formatted(addition ? Formatting.BLUE : Formatting.RED));
-            }
-            text.append(ScreenTexts.space());
-            text.append(Text.translatable(attribute.value().getTranslationKey()).formatted(attribute.value().getFormatting(true)));
-            textConsumer.accept(text);
-            info.cancel();
-        }
-    }
-
-    @Inject(method = "appendAttributeModifierTooltip(Ljava/util/function/Consumer;Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/registry/entry/RegistryEntry;Lnet/minecraft/entity/attribute/EntityAttributeModifier;)V", at = @At(value = "INVOKE", target = "Ljava/util/function/Consumer;accept(Ljava/lang/Object;)V", ordinal = 2), locals = LocalCapture.CAPTURE_FAILSOFT, cancellable = true)
-    private void appendAttributeModifierTooltipThreeMixin(Consumer<Text> textConsumer, @Nullable PlayerEntity player, RegistryEntry<EntityAttribute> attribute, EntityAttributeModifier modifier, CallbackInfo info, double d, boolean bl, double e) {
-        if (this.isTiered && this.tieredMap.containsKey(attribute)) {
-            MutableText text = Text.translatable(
-                            "tiered.attribute.modifier.take." + modifier.operation().getId(),
-                            AttributeModifiersComponent.DECIMAL_FORMAT.format(-e))
-                    .formatted(attribute.value().getFormatting(false));
-            for (int i = 0; i < this.tieredMap.get(attribute).size(); i++) {
-                if (this.tieredMap.get(attribute).get(i).idMatches(modifier.id())) {
-                    info.cancel();
-                    return;
-                }
-
-                EntityAttributeModifier tieredModifier = this.tieredMap.get(attribute).get(i);
-                double tieredValue;
-                if (tieredModifier.operation() == EntityAttributeModifier.Operation.ADD_MULTIPLIED_BASE
-                        || tieredModifier.operation() == EntityAttributeModifier.Operation.ADD_MULTIPLIED_TOTAL) {
-                    tieredValue = tieredModifier.value() * 100.0;
-                } else if (attribute.matches(EntityAttributes.GENERIC_KNOCKBACK_RESISTANCE)) {
-                    tieredValue = tieredModifier.value() * 10.0;
-                } else {
-                    tieredValue = tieredModifier.value();
-                }
-                boolean addition = tieredValue > 0;
-                text.append(ScreenTexts.space());
-                text.append(Text.translatable("tiered.attribute.modifier", "(" + (addition ? "+" : "") + AttributeModifiersComponent.DECIMAL_FORMAT.format(tieredValue) + (tieredModifier.operation().getId() > 0 ? "%" : "") + ")").formatted(addition ? Formatting.BLUE : Formatting.RED));
-            }
-            text.append(ScreenTexts.space());
-            text.append(Text.translatable(attribute.value().getTranslationKey()).formatted(Formatting.RED));
-            textConsumer.accept(text);
-            info.cancel();
-        }
-    }
-
-    @Inject(method = "getName", at = @At("RETURN"), cancellable = true)
-    private void getNameMixin(CallbackInfoReturnable<Text> info) {
+    @Inject(method = "getHoverName", at = @At("RETURN"), cancellable = true)
+    private void getNameMixin(CallbackInfoReturnable<Component> info) {
         ItemStack stack = (ItemStack) (Object) this;
         if (stack.get(Tiered.TIER) != null) {
             // attempt to display attribute if it is valid
-            if (Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().containsKey(Identifier.of(stack.get(Tiered.TIER).tier()))) {
-                PotentialAttribute potentialAttribute = Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().get(Identifier.of(stack.get(Tiered.TIER).tier()));
+            if (Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().containsKey(Identifier.parse(stack.get(Tiered.TIER).tier()))) {
+                PotentialAttribute potentialAttribute = Tiered.ATTRIBUTE_DATA_LOADER.getItemAttributes().get(Identifier.parse(stack.get(Tiered.TIER).tier()));
 
                 if (potentialAttribute != null) {
-                    info.setReturnValue(Text.translatable(potentialAttribute.getID() + ".label").append(" ").append(info.getReturnValue()).setStyle(potentialAttribute.getStyle()));
+                    info.setReturnValue(Component.translatable(potentialAttribute.getID() + ".label").append(" ").append(info.getReturnValue()).setStyle(potentialAttribute.getStyle()));
                 }
             }
         }
     }
 
     @Shadow
-    public abstract void applyAttributeModifier(AttributeModifierSlot slot, BiConsumer<RegistryEntry<EntityAttribute>, EntityAttributeModifier> attributeModifierConsumer);
+    public abstract void forEachModifier(EquipmentSlotGroup slot, TriConsumer<Holder<Attribute>, AttributeModifier, ItemAttributeModifiers.Display> consumer);
 }
